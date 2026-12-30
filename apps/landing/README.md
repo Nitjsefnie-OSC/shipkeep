@@ -46,7 +46,8 @@ vercel deploy --prod
 
 - **The numbers under the ship** lead to what they count.
 - **Issues:** the ones nobody has taken, eight at a time, with buttons to filter them and never a native list.
-- **The crew:** a steel container for each person whose pull request was merged in the last 31 days, marked with the numbers of those pull requests, and a free place for the next. The page shows eleven, and says how many more there are.
+- **The crew:** a steel container for each person whose pull request was merged in the last 31 days, marked with the numbers of those pull requests, and a free place for the next.
+- **The page keeps itself up to date.** It reads the list again every five minutes while it is looked at, and on coming back to its tab. Only what changed is drawn again: the filters, the search and the keyboard's place stay. When a new reading fails, the last list stays, with the time it was checked.
 
 `api/community.mjs` is a Vercel Node function, deployed with the folder: no package, token or environment setting. It reads GitHub's public search, on demand, and keeps the answer five minutes in the process and at the CDN. An incomplete search is refused, and a list cut at 100 results is counted with a `+`. An issue is listed when it is open, labelled `good first issue` or `help wanted`, and has no comment, assignee, linked pull request or blocking label; its area comes from its labels and the files it names. Bots and the maintainer are not in the crew. Pictures of people come through the function, for those the page shows only, so the browser still asks this site alone. When GitHub does not answer, the last list serves for fifteen minutes, then the page says so and keeps its guide and its links.
 
