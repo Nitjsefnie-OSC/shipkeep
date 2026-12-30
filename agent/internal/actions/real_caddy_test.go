@@ -264,6 +264,88 @@ func TestRealCaddySwitchesUnderLoadWithoutAFailedRequest(t *testing.T) {
 	}
 }
 
+// #1093: the one loss a switch has. Caddy stops the server of the previous configuration, and Go's
+// server then closes a connection it had accepted without answering its first request
+// (caddyserver/caddy#8233). The load above meets it about once in many runs; here each connection
+// is open before the switch and sends its request after it, so it is met every time.
+func TestRealCaddyClosesAConnectionThatWaitedThroughASwitch(t *testing.T) {
+	socket, address := os.Getenv("SHIPKEEP_IT_CADDY_ADMIN"), os.Getenv("SHIPKEEP_IT_CADDY_ADDRESS")
+	if socket == "" || address == "" {
+		t.Skip("SHIPKEEP_IT_CADDY_ADMIN and SHIPKEEP_IT_CADDY_ADDRESS name the Caddy to test against")
+	}
+	router, err := caddy.New(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := newRealAgent(t, nil)
+	for kind, handler := range RouteHandlers(router, agent.engine, &RouteBook{Store: agent.store}, nil) {
+		agent.dispatcher.Handlers[kind] = handler
+	}
+	const v1, v2 = "sk-it-waited-r1-0", "sk-it-waited-r2-0"
+	agent.forget([]string{v1, v2}, nil)
+	t.Cleanup(func() {
+		agent.send(&agentv1.ActionRequest{Action: &agentv1.ActionRequest_RemoveRoute{RemoveRoute: &agentv1.RemoveRoute{RouteId: "it-web", DrainTimeout: durationpb.New(0)}}}, time.Minute)
+	})
+	agent.prepare()
+	for name, version := range map[string]string{v1: "v1", v2: "v2"} {
+		id := agent.must("create "+version, itCreate(whoamiSpec(name, version)), time.Minute).GetResult().GetContainerId()
+		agent.must("start "+version, itStart(id), time.Minute)
+		agent.must("health "+version, itHealth(id), 2*time.Minute)
+	}
+	// Each request on a connection of its own.
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	eventually := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			status, body, err := (&load{address: address}).get(context.Background(), client)
+			if err == nil && status == http.StatusOK && whoamiName(body) == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never answered through Caddy: %d %v", want, status, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	agent.must("route to v1", route(v1, 0), time.Minute)
+	eventually("v1")
+
+	waiting := make([]net.Conn, 8)
+	for i := range waiting {
+		if waiting[i], err = (&net.Dialer{}).DialContext(context.Background(), "tcp", address); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = waiting[i].Close() })
+	}
+	time.Sleep(200 * time.Millisecond) // Caddy has accepted them
+	agent.must("switch to v2", route(v2, 0), time.Minute)
+
+	closed := 0
+	for _, conn := range waiting {
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", itHost)
+		answer, readErr := io.ReadAll(conn)
+		if err = errors.Join(err, readErr); errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("Caddy left a connection open without an answer: %v", err)
+		}
+		switch {
+		case len(answer) == 0:
+			closed++
+		case !strings.HasPrefix(string(answer), "HTTP/1.1 200 "):
+			t.Errorf("a connection opened before the switch got %q", answer)
+		}
+	}
+	t.Logf("%d of %d connections opened before the switch were closed without an answer", closed, len(waiting))
+	if closed == 0 {
+		t.Error("Caddy answers on connections opened before a switch now: drop this test, and the loss that docs/SPEC.md states for a route change")
+	}
+	// Nothing of those requests was served, so the client may send them again: they reach v2.
+	eventually("v2")
+}
+
 // Acceptance of M1.6 (#18): with no control plane, a container that crashed is started again by
 // the reconciler and its route follows it, even when another container took its old address while
 // it was down. While it is down, the route answers 503. Without the route refresh, that route
