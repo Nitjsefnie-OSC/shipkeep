@@ -322,8 +322,11 @@ export class ApplicationsPanel {
               latest: untracked(() => this.latest().get(app.id)),
               shown: untracked(() => this.shown().get(app.id)),
             };
-          const latest = deployments.at(0);
-          return { id: app.id, latest, shown: applicationStatus(latest, app.serving) };
+          return {
+            id: app.id,
+            latest: deployments.at(0),
+            shown: applicationStatus(deployments, app.serving),
+          };
         }),
       ).then((rows) => {
         if (revision !== this.#revision) return;

@@ -73,69 +73,74 @@ describe('what an application does now', () => {
 
   it('is live while a deployment cancelled after its release changed nothing', () => {
     // The case met on a real server: the list said "cancelled" for an application that served.
-    expect(applicationStatus(latest('cancelled'), live)).toMatchObject({
+    expect(applicationStatus([latest('cancelled')], live)).toMatchObject({
       label: 'live',
       last: 'cancelled',
     });
-    expect(applicationStatus(latest('failed'), live)).toMatchObject({
+    expect(applicationStatus([latest('failed')], live)).toMatchObject({
       label: 'live',
       last: 'failed',
     });
-    expect(applicationStatus(latest('rolled_back'), live)).toMatchObject({
+    expect(applicationStatus([latest('rolled_back')], live)).toMatchObject({
       label: 'live',
       last: 'rolled back',
     });
   });
 
   it('says what a deployment under way does, and what the serving release left', () => {
-    expect(applicationStatus(latest('starting'), live)).toMatchObject({
+    expect(applicationStatus([latest('starting')], live)).toMatchObject({
       label: 'starting',
       last: null,
     });
-    expect(applicationStatus(latest('succeeded'), live)).toMatchObject({
+    expect(applicationStatus([latest('succeeded')], live)).toMatchObject({
       label: 'live',
       last: null,
     });
-    expect(applicationStatus(latest('succeeded', { stop: true }), live)).toMatchObject({
+    expect(applicationStatus([latest('succeeded', { stop: true })], live)).toMatchObject({
       label: 'stopped',
       last: null,
     });
-    expect(applicationStatus(latest('failed'), { ...live, maintenance: 'enter' })).toMatchObject({
+    expect(applicationStatus([latest('failed')], { ...live, maintenance: 'enter' })).toMatchObject({
       label: 'in maintenance',
       last: 'failed',
     });
-    expect(applicationStatus(latest('failed'), { ...live, stop: true })).toMatchObject({
+    expect(applicationStatus([latest('failed')], { ...live, stop: true })).toMatchObject({
       label: 'stopped',
       last: 'failed',
     });
   });
 
   it('takes a deployment that succeeded after the applications were read', () => {
-    expect(applicationStatus(latest('succeeded'), null)).toMatchObject({ label: 'live' });
-    expect(applicationStatus(latest('succeeded', { stop: true }), live)).toMatchObject({
+    expect(applicationStatus([latest('succeeded')], null)).toMatchObject({ label: 'live' });
+    const stopped = latest('succeeded', { stop: true });
+    expect(applicationStatus([latest('cancelled'), stopped], live)).toMatchObject({
+      label: 'stopped',
+      last: 'cancelled',
+    });
+    expect(applicationStatus([latest('succeeded', { stop: true })], live)).toMatchObject({
       label: 'stopped',
       last: null,
     });
   });
 
   it('never says live after a failed recreate, which stopped the release before it', () => {
-    expect(applicationStatus(latest('failed', { recreate: true }), live)).toMatchObject({
+    expect(applicationStatus([latest('failed', { recreate: true })], live)).toMatchObject({
       label: 'failed',
       last: null,
     });
     // A failed rolling deployment left the release before it serving.
-    expect(applicationStatus(latest('failed', { recreate: false }), live)).toMatchObject({
+    expect(applicationStatus([latest('failed', { recreate: false })], live)).toMatchObject({
       label: 'live',
       last: 'failed',
     });
   });
 
   it('says how the only deployments ended when none succeeded, and nothing without any', () => {
-    expect(applicationStatus(latest('failed'), null)).toMatchObject({
+    expect(applicationStatus([latest('failed')], null)).toMatchObject({
       label: 'failed',
       last: null,
     });
-    expect(applicationStatus(undefined, null)).toBeNull();
+    expect(applicationStatus([], null)).toBeNull();
   });
 });
 

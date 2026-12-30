@@ -35,33 +35,32 @@ export interface ApplicationStatus extends Status {
 }
 
 /**
- * What an application does now, from its latest deployment and from the latest that succeeded,
- * which the API gives with the application. One under way says what it does. Otherwise the success
- * says whether the application is live, stopped or in maintenance: a deployment cancelled, failed or
- * rolled back after it changed nothing, and only shows as the last outcome. With no success yet, the
- * latest outcome is all.
+ * What an application does now, from its deployments, newest first, and from `serving`, the latest
+ * success, which the API gives with the application however old it is. A deployment under way says
+ * what it does. Otherwise the success says whether the application is live, stopped or in
+ * maintenance: a deployment cancelled, failed or rolled back after it changed nothing, and only
+ * shows as the last outcome. With no success yet, the latest outcome is all.
  */
 export function applicationStatus(
-  latest:
-    | (Pick<Deployment, 'state'> & {
-        readonly stop?: boolean;
-        readonly maintenance?: Deployment['maintenance'];
-        readonly recreate?: boolean;
-      })
-    | undefined,
+  deployments: readonly (Pick<Deployment, 'state'> & {
+    readonly stop?: boolean;
+    readonly maintenance?: Deployment['maintenance'];
+    readonly recreate?: boolean;
+  })[],
   serving: ListedApplication['serving'],
 ): ApplicationStatus | null {
+  const latest = deployments.at(0);
   if (!latest) return null;
   const outcome = deploymentStatus(latest.state, latest.stop, latest.maintenance);
-  // A latest deployment that succeeded is the one that serves. It can be newer than `serving`,
-  // since the applications are read before their deployments.
+  // The applications are read before their deployments, so a success in the list is the newer one.
+  const success = deployments.find((deployment) => deployment.state === 'succeeded') ?? serving;
   const ended = ['failed', 'cancelled', 'rolled_back'].includes(latest.state);
-  if (!ended || !serving) return { ...outcome, last: null };
+  if (!ended || !success) return { ...outcome, last: null };
   // A failed recreate stopped the release before it (ADR 0038), and putting it back may have been
   // refused: nothing here says it serves again, so the failure is what shows.
   if (latest.state === 'failed' && latest.recreate) return { ...outcome, last: null };
   return {
-    ...deploymentStatus('succeeded', serving.stop, serving.maintenance),
+    ...deploymentStatus('succeeded', success.stop, success.maintenance),
     last: outcome.label,
   };
 }
