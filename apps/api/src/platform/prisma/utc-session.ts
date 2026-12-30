@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 
 import { CONNECTION_NAME, withConnectionName } from './connection-name';
+import { TCP_KEEPALIVE } from './tcp-keepalive';
 
 /**
  * Every database session of the API runs in UTC (#322). The `pg` driver sends a `Date` as text
@@ -24,6 +25,7 @@ export function utcPool(connectionString: string): Pool {
   return new Pool({
     connectionString: withConnectionName(connectionString),
     application_name: CONNECTION_NAME,
+    ...TCP_KEEPALIVE,
     // pg-pool awaits the returned promise, although its type says void.
     // eslint-disable-next-line @typescript-eslint/no-misused-promises -- awaited by pg-pool
     onConnect: async (client) => {

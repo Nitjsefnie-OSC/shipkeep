@@ -3,6 +3,7 @@ import { PgBoss } from 'pg-boss';
 
 import { AppConfig } from '../config/app-config';
 import { CONNECTION_NAME, withConnectionName } from '../prisma/connection-name';
+import { TCP_KEEPALIVE } from '../prisma/tcp-keepalive';
 import { assertUtcSession, SESSION_ZONE, UTC_SESSION } from '../prisma/utc-session';
 
 /** PostgreSQL is the only durable queue dependency (ADR 0004). */
@@ -16,6 +17,8 @@ export class JobQueue extends PgBoss implements OnModuleInit, OnModuleDestroy {
       // connection string says.
       connectionString: withConnectionName(config.get('DATABASE_URL').expose()),
       application_name: CONNECTION_NAME,
+      // Not among pg-boss's own options: it hands them on to its pool.
+      ...TCP_KEEPALIVE,
       schema: 'shipkeep_jobs',
       // Provisioned by migrations; the runtime login cannot create database schemas.
       createSchema: false,

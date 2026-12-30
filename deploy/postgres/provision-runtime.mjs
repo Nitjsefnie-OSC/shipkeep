@@ -16,8 +16,14 @@ const RUNTIME_LOGIN = 'shipkeep_app';
 const RUNTIME_GROUP = 'shipkeep_runtime';
 const PROTOCOLS = new Set(['postgres:', 'postgresql:']);
 const VERIFIED_TLS = '?sslmode=verify-full';
-// A database that accepts the connection and then stalls must not hang an unattended install.
-const TIMEOUTS = { connectionTimeoutMillis: 15_000, statement_timeout: 60_000 };
+// A database that accepts the connection and then stalls must not hang an unattended install. The
+// keepalives are those of the API (apps/api/src/platform/prisma/tcp-keepalive.ts).
+const LIMITS = {
+  connectionTimeoutMillis: 15_000,
+  statement_timeout: 60_000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 60_000,
+};
 
 export class ProvisioningError extends Error {}
 
@@ -58,8 +64,8 @@ export function runtimeTargets(env) {
 export async function provisionRuntime(env) {
   const { admin: adminUrl, runtime: runtimeUrl } = runtimeTargets(env);
   const grants = await readFile(new URL('./runtime-role.sql', import.meta.url), 'utf8');
-  const admin = new Client({ connectionString: adminUrl.toString(), ...TIMEOUTS });
-  const runtime = new Client({ connectionString: runtimeUrl.toString(), ...TIMEOUTS });
+  const admin = new Client({ connectionString: adminUrl.toString(), ...LIMITS });
+  const runtime = new Client({ connectionString: runtimeUrl.toString(), ...LIMITS });
   await admin.connect();
   try {
     await admin.query('BEGIN');
