@@ -133,6 +133,10 @@
       );
       fill($('areas'), ['all', ...present].map(area));
       press($('areas'), chosen.topic);
+      // The issue the keyboard is on stays listed, even when newer ones push it down.
+      const at = document.activeElement.closest('#results a')?.href;
+      const place = found(chosen.topic).findIndex((task) => at === gh + 'issues/' + task.id);
+      limit = Math.max(limit, place + 1);
       render();
     };
     for (const [key, group] of [
