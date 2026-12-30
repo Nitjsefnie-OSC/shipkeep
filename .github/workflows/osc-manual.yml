@@ -5,18 +5,20 @@
 # Provenance step; job-level concurrency is dropped):
 #   - typescript
 #   - generated-code
-#   - integration-plan
+#   - integration-plan [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
 #   - integration-parts
-#   - integration [no checkout step - no Provenance step added, none invented] [keeps its own if: (always()) - evaluated as written on workflow_dispatch too]
-#   - browser
+#   - browser [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+#   - go
+#   - agent-real [keeps its own if: (true) - evaluated as written on workflow_dispatch too]
+# Ungated (not emitted; needs edges dropped, if: gates on needs.<job>.outputs.* read true): scope
 # DELIBERATELY EXCLUDED (loud):
 #   - dco: not in the keep list
 #   - installer: not in the keep list
 #   - upgrade: not in the keep list
 #   - restore: not in the keep list
-#   - go: not in the keep list
-#   - agent-real: not in the keep list
+#   - agent-real-unneeded: not in the keep list
 #   - installed-builder: not in the keep list
+#   - integration: not in the keep list
 
 name: OSC manual CI
 
@@ -35,6 +37,10 @@ jobs:
     name: TypeScript (lint, test, build)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
@@ -99,6 +105,7 @@ jobs:
     - run: git diff --exit-code
   integration-plan:
     name: Integration plan
+    if: 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -137,7 +144,7 @@ jobs:
         include: ${{ fromJSON(needs.integration-plan.outputs.parts) }}
     services:
       postgres:
-        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
         env:
           POSTGRES_USER: shipkeep
           POSTGRES_PASSWORD: shipkeep
@@ -181,19 +188,9 @@ jobs:
       if: matrix.shard
       env:
         SHARD: ${{ matrix.shard }}
-  integration:
-    name: Integration tests (Postgres, Docker)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: integration-parts
-    if: always()
-    steps:
-    - name: Every part passed
-      run: test "$PARTS" = success
-      env:
-        PARTS: ${{ needs.integration-parts.result }}
   browser:
     name: Browser acceptance (Chromium, HTTPS, Postgres)
+    if: 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -226,3 +223,188 @@ jobs:
     - run: pnpm install --frozen-lockfile
     - run: pnpm exec playwright install --with-deps chromium
     - run: pnpm test:browser
+  go:
+    name: Go (lint, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: agent/go.mod
+        cache-dependency-path: |
+          agent/go.sum
+          cli/go.sum
+          lib/go.sum
+    - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+      with:
+        version: v2.15
+        working-directory: lib
+    - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+      with:
+        version: v2.15
+        working-directory: agent
+        install-mode: none
+    - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a
+      with:
+        version: v2.15
+        working-directory: cli
+        install-mode: none
+    - run: go test -race -count=1 ./agent/... ./cli/... ./lib/...
+    - name: Mesh tests as root, in a network namespace of their own
+      shell: bash
+      run: |
+        CGO_ENABLED=0 go test -c -tags integration -o "$RUNNER_TEMP/wireguard.test" ./agent/internal/wireguard/
+        sudo modprobe wireguard
+        sudo SHIPKEEP_IT_NETNS=1 unshare --net "$RUNNER_TEMP/wireguard.test" -test.run '^TestReal' -test.v | tee "$RUNNER_TEMP/mesh.log"
+        grep -q -- '--- PASS: TestRealFirewallIsSetWholeAndComesBackAfterAChange' "$RUNNER_TEMP/mesh.log"
+        grep -q -- '--- PASS: TestRealFirewallComesBackAtOnceAfterEveryChangeAndNeverLoops' "$RUNNER_TEMP/mesh.log"
+        grep -q -- '--- PASS: TestRealMeshCarriesTrafficOnlyThroughItsFirewall' "$RUNNER_TEMP/mesh.log"
+        grep -q -- '--- PASS: TestRealLinkLeavesAForeignShipkeep0Alone' "$RUNNER_TEMP/mesh.log"
+        grep -q -- '--- PASS: TestRealServerReportsItsNetworksAndTheMeshTheyOverlapStaysDown' "$RUNNER_TEMP/mesh.log"
+    - name: Every fuzz target runs nightly
+      run: |
+        missing=$(git grep -h -o '^func Fuzz[A-Za-z0-9_]*' -- '*.go' | sed 's/^func //' | while read -r target; do
+          grep -q "target: $target }" .github/workflows/fuzz-nightly.yml || echo "$target"
+        done)
+        if [ -n "$missing" ]; then
+          echo "Fuzz targets missing from fuzz-nightly.yml: $missing"
+          exit 1
+        fi
+    - name: Agent binary size budget (32 MiB, PLAN M1.1)
+      run: |
+        CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /tmp/shipkeep-agent ./agent/cmd/shipkeep-agent
+        size=$(stat -c%s /tmp/shipkeep-agent)
+        echo "shipkeep-agent is $size bytes"
+        test "$size" -lt 33554432
+  agent-real:
+    name: Agent against Docker and Caddy (${{ matrix.part }})
+    if: 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+        - containers
+        - databases
+        - builds
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: agent/go.mod
+        cache-dependency-path: |
+          agent/go.sum
+          lib/go.sum
+    - name: Start Caddy on the test network
+      run: |
+        mkdir -p "$RUNNER_TEMP/caddy"
+        printf '{"admin":{"listen":"unix//run/caddy/admin.sock"}}\n' > "$RUNNER_TEMP/caddy/config.json"
+        image=$(sed -n 's/^ *image: \(caddy:[^ ]*\)$/\1/p' deploy/control-plane/compose.yml)
+        test -n "$image"
+        docker network create --label sk.managed=true sk-it
+        docker run -d --name sk-it-caddy --network sk-it --user "$(id -u):$(id -g)" --sysctl net.ipv4.tcp_migrate_req=1 \
+          -e XDG_CONFIG_HOME=/run/caddy/config -e XDG_DATA_HOME=/run/caddy/data \
+          -v "$RUNNER_TEMP/caddy:/run/caddy" "$image" caddy run --config /run/caddy/config.json
+        for _ in $(seq 1 30); do
+          test -S "$RUNNER_TEMP/caddy/admin.sock" && break
+          sleep 1
+        done
+        test -S "$RUNNER_TEMP/caddy/admin.sock"
+        address=$(docker inspect --format '{{(index .NetworkSettings.Networks "sk-it").IPAddress}}' sk-it-caddy)
+        echo "SHIPKEEP_IT_CADDY_ADMIN=$RUNNER_TEMP/caddy/admin.sock" >> "$GITHUB_ENV"
+        echo "SHIPKEEP_IT_CADDY_ADDRESS=$address:80" >> "$GITHUB_ENV"
+    - name: Start BuildKit and a registry on the test network
+      env:
+        COMMIT: ${{ github.sha }}
+        REPOSITORY: ${{ github.repository }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/buildkit"
+        # The frontends deploy/install.sh allows (#544), so that the builds below run under them.
+        {
+          printf '[registry."sk-it-registry:5000"]\n  http = true\n'
+          sed -n '/^\[frontend\./,/^CONFIG$/p' deploy/install.sh | grep -v '^CONFIG$' | grep -v '^#'
+        } > "$RUNNER_TEMP/buildkit/buildkitd.toml"
+        registry=$(sed -n 's/^ *image: \(registry:[^ ]*\)$/\1/p' deploy/control-plane/compose.yml)
+        test -n "$registry"
+        docker run -d --name sk-it-registry --network sk-it -p 127.0.0.1:5000:5000 "$registry"
+        docker run -d --name sk-it-buildkit --network sk-it --privileged -p 127.0.0.1:1234:1234 \
+          -v "$RUNNER_TEMP/buildkit/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro" \
+          moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c --addr tcp://0.0.0.0:1234
+        for _ in $(seq 1 30); do
+          docker logs sk-it-buildkit 2>&1 | grep -q 'running server' && break
+          sleep 1
+        done
+        {
+          echo "SHIPKEEP_IT_BUILDKIT=tcp://127.0.0.1:1234"
+          echo "SHIPKEEP_IT_BUILD_REGISTRY=sk-it-registry:5000"
+          echo "SHIPKEEP_IT_BUILD_REGISTRY_URL=http://127.0.0.1:5000"
+          echo "SHIPKEEP_IT_BUILD_REPOSITORY=https://github.com/$REPOSITORY.git"
+          echo "SHIPKEEP_IT_BUILD_COMMIT=$COMMIT"
+        } >> "$GITHUB_ENV"
+    - name: Start an S3 storage on the loopback
+      run: |
+        mkdir -p "$RUNNER_TEMP/s3"
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=sk-it-s3 \
+          -addext subjectAltName=IP:127.0.0.1 -keyout "$RUNNER_TEMP/s3/key.pem" -out "$RUNNER_TEMP/s3/cert.pem"
+        chmod 644 "$RUNNER_TEMP/s3/key.pem"
+        image=$(sed -n "s/^ *'\(versity\/versitygw:[^']*\)';$/\1/p" apps/api/src/testing/s3-storage.ts)
+        test -n "$image"
+        docker run -d --name sk-it-s3 -p 127.0.0.1:7070:7070 -v "$RUNNER_TEMP/s3:/tls:ro" "$image" \
+          --access testaccess --secret testsecret-testsecret --cert /tls/cert.pem --key /tls/key.pem posix /tmp
+        for _ in $(seq 1 30); do
+          curl -s -o /dev/null --cacert "$RUNNER_TEMP/s3/cert.pem" https://127.0.0.1:7070/ && break
+          sleep 1
+        done
+        {
+          echo "SHIPKEEP_IT_S3=https://127.0.0.1:7070"
+          echo "SHIPKEEP_IT_S3_CA=$RUNNER_TEMP/s3/cert.pem"
+          echo "SHIPKEEP_IT_S3_KEY=testaccess"
+          echo "SHIPKEEP_IT_S3_SECRET=testsecret-testsecret"
+        } >> "$GITHUB_ENV"
+    - name: Containers, routes, logs and backups against Docker, Caddy and the storage
+      if: matrix.part == 'containers'
+      run: go test -tags integration -count=1 -v -run '^TestReal' -skip '^TestReal(PostgreSQL|MySQL|Redis|Mongo)'
+        ./agent/internal/actions/ ./agent/internal/docker/ ./agent/internal/logship/
+        ./agent/internal/transfer/
+    - name: Databases against the official images of each engine
+      if: matrix.part == 'databases'
+      run: go test -tags integration -count=1 -timeout 25m -v -run '^TestReal(PostgreSQL|MySQL|Redis|Mongo)'
+        ./agent/internal/actions/
+    - name: Builds against BuildKit
+      if: matrix.part == 'builds'
+      run: go test -tags integration -count=1 -v -run '^TestReal' ./agent/internal/buildkit/
+    - name: Caddy, BuildKit, registry and storage logs
+      if: failure()
+      run: |
+        docker logs sk-it-caddy
+        docker logs sk-it-buildkit
+        docker logs sk-it-registry
+        docker logs sk-it-s3
