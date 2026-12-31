@@ -157,7 +157,8 @@ for broken in 1.0.3 1.0.4; do
   printf 'To %s, which does not work...\n' "$broken"
   if by_hand "$broken"; then die "$broken was installed"; fi
   aside=$((aside + 1))
-  sudo journalctl --unit shipkeep-upgrade.service --no-pager --output cat --lines 400 | grep -q "The upgrade to $broken failed. 1.0.2 runs again" || die "$broken: going back was not said"
+  # It reads everything: under pipefail, journalctl never fails on a closed pipe.
+  sudo journalctl --unit shipkeep-upgrade.service --no-pager --output cat --lines 400 | grep "The upgrade to $broken failed. 1.0.2 runs again" >/dev/null || die "$broken: going back was not said"
   runs 1.0.2 "after $broken"
   [[ $(holds) == "$after" && $(notes) == 'made by 1.0.2, written by people' && $(databases) == "2 $aside" ]] || die "$broken lost something: $(holds), $(notes), databases $(databases)"
 done
