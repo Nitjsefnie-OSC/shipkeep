@@ -1,9 +1,11 @@
 import { resolve } from 'node:path';
 
 import { Secret } from '@shipkeep/domain';
+import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { Client } from 'pg';
 
 import { applyMigrations } from '../../testing/apply-migrations';
+import { POSTGRES_TEST_IMAGE } from '../../testing/postgres-image';
 import { resetDatabase } from '../../testing/reset-database';
 import type { AppConfig } from '../config/app-config';
 import { JobQueue } from '../jobs/job-queue';
@@ -17,7 +19,8 @@ import { ComponentHealth } from './component-health';
  * reach makes both fail. The other components are covered by component-health.spec.ts.
  */
 describe('component health with PostgreSQL', () => {
-  const databaseUrl = process.env['DATABASE_URL'] ?? '';
+  let container: StartedPostgreSqlContainer | undefined;
+  let databaseUrl: string;
   const queue = 'health-probe-test';
   const settings = (url: string) =>
     ({
@@ -33,6 +36,9 @@ describe('component health with PostgreSQL', () => {
   let admin: Client;
 
   beforeAll(async () => {
+    if (!process.env['DATABASE_URL'])
+      container = await new PostgreSqlContainer(POSTGRES_TEST_IMAGE).start();
+    databaseUrl = container?.getConnectionUri() ?? process.env['DATABASE_URL'] ?? '';
     await resetDatabase(databaseUrl);
     await applyMigrations(databaseUrl, resolve(__dirname, '../../../prisma/migrations'));
     // pg-boss creates its tables in shipkeep_jobs when it starts, as the control plane's does.
@@ -49,6 +55,7 @@ describe('component health with PostgreSQL', () => {
     await admin.end();
     await prisma.onModuleDestroy();
     await jobs.stop({ graceful: false });
+    await container?.stop();
   });
 
   beforeEach(async () => {

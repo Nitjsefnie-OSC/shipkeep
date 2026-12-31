@@ -31,7 +31,7 @@ If you only touched one package, you can run just its unit tests from the reposi
 
 `pnpm test:integration` is the exception: it needs Docker for PostgreSQL (see [Run Shipkeep locally](README.md#run-shipkeep-locally)), and Go 1.26.12 or newer with a C compiler to build the agent.
 
-**These tests erase the database that `DATABASE_URL` names**, and Nx also reads that address from your `.env`. To give them their own container, run `NX_LOAD_DOT_ENV_FILES=false pnpm test:integration` with no `DATABASE_URL` in your shell.
+Each test file starts its own PostgreSQL container, whatever `DATABASE_URL` says. To use a PostgreSQL you already have, set `SHIPKEEP_DISPOSABLE_DATABASE_URL` to a database that is safe to wipe: the tests erase it.
 
 Checks to run before opening a pull request:
 
@@ -149,8 +149,7 @@ Production builds use `pnpm nx run-many -t build -p api web`. Start `node apps/a
 
 Run `pnpm exec playwright install --with-deps chromium` once, then `pnpm test:browser`.
 
-Browser acceptance always creates a fresh PostgreSQL container, even when `DATABASE_URL` is set.
-Without Docker, set `SHIPKEEP_DISPOSABLE_DATABASE_URL` to a database that is safe to wipe. Chromium uses the production Angular assets against a loopback HTTPS API
+Browser acceptance takes its database as the integration tests do: a fresh PostgreSQL container, or the database that `SHIPKEEP_DISPOSABLE_DATABASE_URL` names. Chromium uses the production Angular assets against a loopback HTTPS API
 and a local TLS SMTP fixture; no external email is sent. Self-signed certificate acceptance is
 limited to that browser context. The suite checks public forms, signup, email verification,
 login/logout, cookie/CSRF/Origin boundaries, CSP, automated WCAG rules and horizontal overflow
