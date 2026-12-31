@@ -1,0 +1,190 @@
+# OSC probe: how long the control plane's transactions last, and the bound on idle ones.
+name: OSC idle transactions
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git branch, tag, or 40-character commit SHA to validate'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  integration:
+    name: Transactions of the integration tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 1/3
+        - 2/3
+        - 3/3
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: shipkeep
+          POSTGRES_PASSWORD: shipkeep
+          POSTGRES_DB: shipkeep_test
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U shipkeep" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      SHIPKEEP_DISPOSABLE_DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: agent/go.mod
+    - run: pnpm install --frozen-lockfile
+    - name: Watch
+      run: |
+        cat > /tmp/watch.sql <<'SQL'
+        \pset format unaligned
+        \pset tuples_only on
+        \pset fieldsep '\t'
+        SELECT CASE WHEN application_name LIKE 'shipkeep-control-plane-%' THEN 'control-plane' ELSE coalesce(nullif(application_name,''),'other') END,
+         pid, xact_start, CASE WHEN state LIKE 'idle in%' THEN round(extract(epoch FROM clock_timestamp()-state_change)*1000) ELSE 0 END,
+         round(extract(epoch FROM clock_timestamp()-xact_start)*1000), state, left(regexp_replace(query,'\s+',' ','g'),110)
+        FROM pg_stat_activity WHERE xact_start IS NOT NULL AND pid<>pg_backend_pid() AND backend_type='client backend' \watch 0.02
+        SQL
+        PGAPPNAME=watch nohup psql "$URL" -f /tmp/watch.sql > /tmp/watch.txt 2>/tmp/watch.err &
+    - run: pnpm nx run api:test:integration --shard="${{ matrix.shard }}"
+    - name: Report
+      if: always()
+      run: |
+        pkill -f watch.sql || true; sleep 1; wc -l /tmp/watch.txt; head -3 /tmp/watch.err
+        cat > /tmp/report.py <<'PY'
+        import collections
+        seen={}; idle={}
+        for line in open('/tmp/watch.txt',errors='replace'):
+            f=line.rstrip('\n').split('\t')
+            if len(f)<7: continue
+            k=(f[0],f[1],f[2])
+            try: i,x=int(f[3]),int(f[4])
+            except ValueError: continue
+            if x>=seen.get(k,(-1,))[0]: seen[k]=(x,f[5],f[6])
+            if i>=idle.get(k,(-1,))[0]: idle[k]=(i,f[5],f[6])
+        for who in sorted({k[0] for k in seen}):
+            a=[v for k,v in seen.items() if k[0]==who]; b=[v for k,v in idle.items() if k[0]==who]
+            print('==',who,'transactions seen',len(a))
+            for t,l in (('longest transaction',a),('longest idle inside one',b)):
+                print('  ',t,'(ms)')
+                for v in sorted(l,reverse=True)[:12]: print('    ',*v)
+        PY
+        python3 -I /tmp/report.py
+  migrations:
+    name: Migrations, and the bound itself
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: shipkeep
+          POSTGRES_PASSWORD: shipkeep
+          POSTGRES_DB: shipkeep_test
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U shipkeep" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      MIGRATION_DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: agent/go.mod
+    - run: pnpm install --frozen-lockfile
+    - name: Watch
+      run: |
+        cat > /tmp/watch.sql <<'SQL'
+        \pset format unaligned
+        \pset tuples_only on
+        \pset fieldsep '\t'
+        SELECT CASE WHEN application_name LIKE 'shipkeep-control-plane-%' THEN 'control-plane' ELSE coalesce(nullif(application_name,''),'other') END,
+         pid, xact_start, CASE WHEN state LIKE 'idle in%' THEN round(extract(epoch FROM clock_timestamp()-state_change)*1000) ELSE 0 END,
+         round(extract(epoch FROM clock_timestamp()-xact_start)*1000), state, left(regexp_replace(query,'\s+',' ','g'),110)
+        FROM pg_stat_activity WHERE xact_start IS NOT NULL AND pid<>pg_backend_pid() AND backend_type='client backend' \watch 0.02
+        SQL
+        PGAPPNAME=watch nohup psql "$URL" -f /tmp/watch.sql > /tmp/watch.txt 2>/tmp/watch.err &
+    - run: time pnpm exec prisma migrate deploy --config apps/api/prisma.config.ts
+    - name: Report
+      if: always()
+      run: |
+        pkill -f watch.sql || true; sleep 1; wc -l /tmp/watch.txt; head -3 /tmp/watch.err
+        cat > /tmp/report.py <<'PY'
+        import collections
+        seen={}; idle={}
+        for line in open('/tmp/watch.txt',errors='replace'):
+            f=line.rstrip('\n').split('\t')
+            if len(f)<7: continue
+            k=(f[0],f[1],f[2])
+            try: i,x=int(f[3]),int(f[4])
+            except ValueError: continue
+            if x>=seen.get(k,(-1,))[0]: seen[k]=(x,f[5],f[6])
+            if i>=idle.get(k,(-1,))[0]: idle[k]=(i,f[5],f[6])
+        for who in sorted({k[0] for k in seen}):
+            a=[v for k,v in seen.items() if k[0]==who]; b=[v for k,v in idle.items() if k[0]==who]
+            print('==',who,'transactions seen',len(a))
+            for t,l in (('longest transaction',a),('longest idle inside one',b)):
+                print('  ',t,'(ms)')
+                for v in sorted(l,reverse=True)[:12]: print('    ',*v)
+        PY
+        python3 -I /tmp/report.py
+    - name: A session idle past the bound of compose.yml
+      run: |
+        node -e '
+             const {parse}=require("yaml"),fs=require("fs");
+             const p=parse(fs.readFileSync("deploy/control-plane/compose.yml","utf8"),{merge:true}).services.postgres;
+             fs.writeFileSync("/tmp/image",p.image);fs.writeFileSync("/tmp/command",p.command.join("\n"));'
+        mapfile -t command < /tmp/command; printf '%s\n' "${command[@]}"
+        docker run -d --name bound -e POSTGRES_PASSWORD=x "$(cat /tmp/image)" "${command[@]}" -c log_line_prefix='%m [%p] ' -c log_connections=on
+        until docker exec bound pg_isready -h 127.0.0.1; do sleep 1; done
+        docker exec bound psql -h 127.0.0.1 -U postgres -c 'SHOW idle_in_transaction_session_timeout' || docker exec -e PGPASSWORD=x bound psql -h 127.0.0.1 -U postgres -c 'SHOW idle_in_transaction_session_timeout'
+        (echo 'BEGIN; SELECT now();'; sleep 165; echo 'SELECT 1;') | docker exec -i -e PGPASSWORD=x bound psql -h 127.0.0.1 -U postgres || true
+        docker logs bound 2>&1 | grep -B3 'idle-in-transaction'
+        docker exec -e PGPASSWORD=x bound pg_dump -h 127.0.0.1 -U postgres | grep idle_in_transaction
