@@ -1,0 +1,76 @@
+# OSC probe: one integration test with the first read counted late.
+name: OSC late first read
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git branch, tag, or 40-character commit SHA to validate'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  integration:
+    name: The test alone, five times, and with a late count
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
+        env:
+          POSTGRES_USER: shipkeep
+          POSTGRES_PASSWORD: shipkeep
+          POSTGRES_DB: shipkeep_test
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U shipkeep" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      SHIPKEEP_DISPOSABLE_DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version-file: .nvmrc
+        cache: pnpm
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: agent/go.mod
+    - run: pnpm install --frozen-lockfile
+    - name: Build what the tests need, and run the test once
+      run: pnpm nx run api:test:integration --testNamePattern="places one of several deployments"
+    - name: As it is, five times
+      working-directory: apps/api
+      run: |
+        for i in 1 2 3 4 5; do pnpm exec vitest run --config vitest.integration.config.mts src/modules/deployments/placement-concurrency.integration.spec.ts; done
+    - name: With the count half a second late
+      working-directory: apps/api
+      run: |
+        sed -i 's/^      reads += 1;/      await new Promise((resolve) => setTimeout(resolve, 500));\n      reads += 1;/' src/modules/deployments/placement-concurrency.integration.spec.ts
+        git diff --stat --exit-code && exit 1
+        pnpm exec vitest run --config vitest.integration.config.mts src/modules/deployments/placement-concurrency.integration.spec.ts
+    - name: The old loop with the count half a second late has to fail
+      working-directory: apps/api
+      run: |
+        git fetch -q --depth=1 https://github.com/shipkeepdev/shipkeep main
+        git checkout -q FETCH_HEAD -- src/modules/deployments/placement-concurrency.integration.spec.ts
+        sed -i 's/^      reads += 1;/      await new Promise((resolve) => setTimeout(resolve, 500));\n      reads += 1;/' src/modules/deployments/placement-concurrency.integration.spec.ts
+        if pnpm exec vitest run --config vitest.integration.config.mts src/modules/deployments/placement-concurrency.integration.spec.ts > /tmp/old.txt 2>&1; then cat /tmp/old.txt; exit 1; fi
+        cat /tmp/old.txt; grep -F 'reads: +0' /tmp/old.txt
