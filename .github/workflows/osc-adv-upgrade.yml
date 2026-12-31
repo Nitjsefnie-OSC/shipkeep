@@ -1,0 +1,79 @@
+# OSC probe: the jobs of ci.yml that run or read deploy/control-plane/upgrade_real_test.sh, verbatim but for the ref.
+name: OSC control plane upgrade
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: 'Git branch, tag, or 40-character commit SHA to validate'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  installer:
+    name: Node installer scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref }}
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+      - run: shellcheck deploy/*.sh deploy/control-plane/*.sh
+      - run: bash deploy/install_test.sh
+      # Reads the settings file back from a real container: it uses the runner's Docker.
+      - run: bash deploy/control-plane/install_test.sh
+      # backup.sh create with Docker replaced: the names of file archives (#580).
+      - run: bash deploy/control-plane/backup_test.sh
+      # upgrade.sh with Docker and systemd replaced: every failure, and every power cut (ADR 0028).
+      - run: bash deploy/control-plane/upgrade_test.sh
+
+  upgrade:
+    name: Control plane upgrade (containers, ${{ matrix.mode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [separate, single-machine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref }}
+      - name: Provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          checked_out_sha="$(git -c safe.directory='*' rev-parse HEAD)"
+          if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+            exit 1
+          fi
+          printf 'checked-out SHA: %s\n' "$checked_out_sha"
+      # The runner's own outbound proxy can hold 127.0.0.2:443, and a port published on every address
+      # then fails to bind. Networks made here publish on 127.0.0.1, the only address the test uses.
+      - name: Publish container ports on 127.0.0.1
+        run: |
+          file=/etc/docker/daemon.json
+          { sudo cat "$file" 2>/dev/null || echo '{}'; } |
+            jq '."default-network-opts".bridge."com.docker.network.bridge.host_binding_ipv4" = "127.0.0.1"' >"$RUNNER_TEMP/daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+          sudo systemctl restart docker
+          docker info --format '{{.ServerVersion}}'
+      - run: docker build --quiet --file deploy/control-plane.Dockerfile --tag shipkeep-control-plane:upgrade .
+      # From the published beta.3 to this commit, back, and on; then back from releases that fail.
+      - run: bash deploy/control-plane/upgrade_real_test.sh shipkeep-control-plane:upgrade ${{ matrix.mode }}
+
