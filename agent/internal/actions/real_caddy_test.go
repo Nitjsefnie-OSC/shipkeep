@@ -13,6 +13,8 @@ package actions
 // Without them, the test is skipped.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -264,6 +266,17 @@ func TestRealCaddySwitchesUnderLoadWithoutAFailedRequest(t *testing.T) {
 	}
 }
 
+// wholeOK reports whether answer is a 200 with all of its body: one cut short is a failed request.
+func wholeOK(answer []byte) bool {
+	response, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(answer)), nil)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = response.Body.Close() }()
+	_, err = io.Copy(io.Discard, response.Body)
+	return err == nil && response.StatusCode == http.StatusOK
+}
+
 // #1093: the one loss a switch has. Caddy stops the server of the previous configuration, and Go's
 // server then closes a connection it had accepted without answering its first request
 // (caddyserver/caddy#8233). The load above meets it about once in many runs; here each connection
@@ -334,7 +347,7 @@ func TestRealCaddyClosesAConnectionThatWaitedThroughASwitch(t *testing.T) {
 		switch {
 		case len(answer) == 0:
 			closed++
-		case !strings.HasPrefix(string(answer), "HTTP/1.1 200 "):
+		case !wholeOK(answer):
 			t.Errorf("a connection opened before the switch got %q", answer)
 		}
 	}
