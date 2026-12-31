@@ -154,7 +154,7 @@ jobs:
         options: --health-cmd "pg_isready -U shipkeep" --health-interval 5s --health-timeout
           5s --health-retries 10
     env:
-      DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
+      SHIPKEEP_DISPOSABLE_DATABASE_URL: postgresql://shipkeep:shipkeep@localhost:5432/shipkeep_test
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
