@@ -79,9 +79,14 @@ describe('concurrent placements with PostgreSQL', () => {
     const observer = new Client({ connectionString: fixture.databaseUrl });
     await observer.connect();
     try {
-      // PostgreSQL itself says that every other placement waits for the advisory lock.
+      // PostgreSQL itself says that every other placement waits for the advisory lock. The one
+      // that has it counts its read only once the answer is there, which can be later.
       let waiting = 0;
-      for (let attempt = 0; attempt < 50 && waiting < APPLICATIONS - 1; attempt++) {
+      for (
+        let attempt = 0;
+        attempt < 50 && (waiting < APPLICATIONS - 1 || reads === 0);
+        attempt++
+      ) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         const { rows } = await observer.query<{ waiting: number }>(
           `SELECT count(*)::int AS waiting FROM pg_locks
