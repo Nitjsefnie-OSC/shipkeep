@@ -36,6 +36,11 @@ services:
     # hours, holding connection slots and the database a restore renames. Linux sends no keepalive
     # while data waits to be acknowledged, so tcp_user_timeout bounds that case to two minutes too,
     # instead of the retransmissions' 15.
+    # They say nothing of a client that is alive but stuck inside a transaction, whose locks and slot
+    # stay taken: idle_in_transaction_session_timeout ends that session after two and a half minutes
+    # (#624). It is above the longest transaction the control plane allows itself, the purge's 120
+    # seconds. In the integration tests none was idle for more than a second.
+    # pg_dump and pg_restore turn it off for their own sessions.
     command:
       - postgres
       - -c
@@ -46,6 +51,8 @@ services:
       - tcp_keepalives_count=6
       - -c
       - tcp_user_timeout=120000
+      - -c
+      - idle_in_transaction_session_timeout=150000
     environment:
       POSTGRES_USER: shipkeep_admin
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set POSTGRES_ADMIN_PASSWORD in .env}

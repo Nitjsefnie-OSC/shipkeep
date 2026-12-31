@@ -5,7 +5,7 @@ import type { PurgeStore } from '../application/ports';
 import { type PurgeOutcome, purgeOutcome } from '../domain/privacy';
 
 /** A large account or organization may take a while to purge: one transaction, generously timed. */
-const PURGE_TIMEOUT_MS = 120_000;
+export const PURGE_TIMEOUT_MS = 120_000;
 
 @Injectable()
 export class PrismaPurgeStore implements PurgeStore {
