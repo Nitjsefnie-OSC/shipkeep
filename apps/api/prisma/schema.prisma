@@ -1409,6 +1409,8 @@ model ExternalOperation {
   intent         Json
   state          String       @default("pending") @db.VarChar(16)
   result         Json?
+  /// What its attempts did so far, for the next one to go on from.
+  progress       Json?
   attempts       Int          @default(0)
   /// Until when the attempt applying it holds it; another waits until then.
   claimedUntil   DateTime?    @map("claimed_until") @db.Timestamptz(6)

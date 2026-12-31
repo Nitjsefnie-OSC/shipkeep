@@ -15,6 +15,7 @@ import {
   type OperationReplay,
   operationReplay,
   overdue,
+  PROGRESS_EVERY_MS,
 } from '../domain/external-operation';
 
 import {
@@ -258,10 +259,32 @@ export class ExternalOperations {
       inTime: () => !signal.aborted && clock().getTime() < deadline,
       signal,
     };
+    // What the handler reports, written now and then. A write that fails costs nothing but what it
+    // held: the attempt goes on, and the next write holds it too.
+    let progress = operation.progress;
+    let unsaved = false as boolean; // set by `report`, which narrowing cannot see
+    let savedAt = clock().getTime();
+    const save = async () => {
+      savedAt = clock().getTime();
+      try {
+        await this.store.tenant(organizationId, () =>
+          this.store.saveProgress(organizationId, id, progress, claim),
+        );
+        unsaved = false;
+      } catch {
+        // Written with the next report, or when the attempt fails.
+      }
+    };
+    const report = async (reported: unknown) => {
+      progress = reported;
+      unsaved = true;
+      if (clock().getTime() - savedAt >= PROGRESS_EVERY_MS) await save();
+    };
     let result: unknown;
     try {
-      result = await handler.apply(operation, fence);
+      result = await handler.apply(operation, fence, report);
     } catch (error: unknown) {
+      if (unsaved) await save();
       const now = clock();
       // Known not to have happened: ended so, audited once, and the refusal is the answer. Unless
       // another attempt took it over meanwhile: its refusal is then stale, and what is stored is
@@ -281,7 +304,7 @@ export class ExternalOperations {
         throw error;
       // Only a pending operation ends unverified: one that another attempt recorded meanwhile
       // completes with that attempt's result.
-      await this.endUnverified(operation, handler, now, claim);
+      await this.endUnverified({ ...operation, progress }, handler, now, claim);
       return;
     } finally {
       clearTimeout(timer);

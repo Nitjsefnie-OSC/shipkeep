@@ -28,6 +28,7 @@ function operation<R>(kind: ExternalOperation['kind']): ExternalOperation<PurgeS
     intent,
     state: 'pending',
     result: null,
+    progress: null,
     attempts: 1,
     createdAt: NOW,
   };

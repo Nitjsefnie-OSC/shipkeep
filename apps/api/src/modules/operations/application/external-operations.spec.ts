@@ -2,7 +2,12 @@ import { ConflictError, createEvent, SYSTEM_ACTOR } from '@shipkeep/domain';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { memoryOperations } from '../../../testing/memory-operations';
-import { CLAIM_MARGIN_MS, CLAIM_MS, type ExternalOperation } from '../domain/external-operation';
+import {
+  CLAIM_MARGIN_MS,
+  CLAIM_MS,
+  type ExternalOperation,
+  PROGRESS_EVERY_MS,
+} from '../domain/external-operation';
 
 import {
   type ClaimFence,
@@ -217,11 +222,11 @@ describe('external operations', () => {
       let release: () => void = () => undefined;
       memory.operations.register('registry_tag_deletion', {
         ...h.subject,
-        apply: (operation, given) => {
+        apply: (operation, given, report) => {
           fence = given;
           return new Promise((resolve) => {
             release = () => {
-              resolve(h.subject.apply(operation, given));
+              resolve(h.subject.apply(operation, given, report));
             };
           });
         },
@@ -248,11 +253,11 @@ describe('external operations', () => {
       let release: () => void = () => undefined;
       memory.operations.register('registry_tag_deletion', {
         ...h.subject,
-        apply: (operation, fence) => {
+        apply: (operation, fence, report) => {
           fences.push(fence);
           return new Promise((resolve) => {
             release = () => {
-              resolve(h.subject.apply(operation, fence));
+              resolve(h.subject.apply(operation, fence, report));
             };
           });
         },
@@ -333,15 +338,78 @@ describe('external operations', () => {
     expect(memory.rows.get(other)?.attempts).toBe(0);
   });
 
+  it('writes what a handler reports every few seconds and once it fails, for the next attempt (#701)', async () => {
+    const memory = memoryOperations();
+    const h = handler();
+    let time = NOW;
+    const written: unknown[] = [];
+    const given: unknown[] = [];
+    memory.operations.register('registry_tag_deletion', {
+      ...h.subject,
+      apply: async (operation, _fence, report) => {
+        given.push(operation.progress);
+        if (operation.progress) return { deleted: ['1'], kept: [], absent: [], failed: [] };
+        for (const [done, after] of [
+          [1, 1],
+          [2, PROGRESS_EVERY_MS],
+          [3, 1],
+        ] as const) {
+          time = new Date(time.getTime() + after);
+          await report({ done });
+          written.push(memory.rows.get(operation.id)?.progress);
+        }
+        throw new Error('the registry could not be reached');
+      },
+    });
+    const id = await begin(memory.operations);
+    await expect(memory.operations.run(ORG, id, () => time)).rejects.toThrow();
+    expect(written).toEqual([null, { done: 2 }, { done: 2 }]);
+    expect(memory.rows.get(id)).toMatchObject({ state: 'pending', progress: { done: 3 } });
+    // Written without touching the row: the sweep still waits from when it was claimed.
+    expect(memory.rows.get(id)?.updatedAt).toEqual(NOW);
+    time = new Date(NOW.getTime() + CLAIM_MS);
+    expect((await memory.operations.run(ORG, id, () => time)).state).toBe('completed');
+    expect(given).toEqual([null, { done: 3 }]);
+  });
+
+  it('writes nothing an attempt reports once another took its operation over (#701)', async () => {
+    const memory = memoryOperations();
+    const h = handler();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    memory.operations.register('registry_tag_deletion', {
+      ...h.subject,
+      apply: () => Promise.reject(new Error('the registry could not be reached')),
+    });
+    const id = await begin(memory.operations);
+    let time = NOW;
+    const lost = memory.operations.run(ORG, id, () => time, {
+      ...h.subject,
+      apply: async (_operation, _fence, report) => {
+        await held;
+        await report({ done: 'late' });
+        throw new Error('stopped');
+      },
+    });
+    await vi.waitFor(() => {
+      expect(memory.rows.get(id)?.attempts).toBe(1);
+    });
+    time = new Date(NOW.getTime() + CLAIM_MS);
+    await expect(memory.operations.run(ORG, id, () => time)).rejects.toThrow();
+    release();
+    await expect(lost).rejects.toThrow('stopped');
+    expect(memory.rows.get(id)).toMatchObject({ attempts: 2, progress: null });
+  });
+
   it('starts no further operation once its sweep job is cancelled (CodeRabbit on #690)', async () => {
     const memory = memoryOperations();
     const h = handler();
     const job = new AbortController();
     memory.operations.register('registry_tag_deletion', {
       ...h.subject,
-      apply: (operation, fence) => {
+      apply: (operation, fence, report) => {
         job.abort();
-        return h.subject.apply(operation, fence);
+        return h.subject.apply(operation, fence, report);
       },
     });
     const ids = [
@@ -381,9 +449,9 @@ describe('external operations', () => {
     // Each operation takes 40 minutes to apply.
     memory.operations.register('registry_tag_deletion', {
       ...h.subject,
-      apply: (operation, fence) => {
+      apply: (operation, fence, report) => {
         time = new Date(time.getTime() + 40 * 60_000);
-        return h.subject.apply(operation, fence);
+        return h.subject.apply(operation, fence, report);
       },
     });
     const first = await begin(memory.operations);

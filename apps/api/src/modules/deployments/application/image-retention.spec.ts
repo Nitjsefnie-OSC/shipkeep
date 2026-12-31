@@ -26,6 +26,8 @@ function world(
     /** How long reading the catalog's first page takes, and each deletion, on `clock`. */
     catalogMinutes?: number;
     deletionMinutes?: number;
+    /** Tags whose deletion times out, each after 10 minutes on `clock`. */
+    slowTags?: string[];
     /** How long making a deletion's token takes, on `clock`, before the fence is checked. */
     tokenMinutes?: number;
     /**
@@ -85,6 +87,10 @@ function world(
       wait(options.tokenMinutes);
       if (fence && !fence.inTime()) return Promise.reject(new Error('lapsed'));
       wait(options.deletionMinutes);
+      if (options.slowTags?.includes(tag)) {
+        wait(10);
+        return Promise.reject(new Error('timed out'));
+      }
       if (tag === options.failingTag) return Promise.reject(new Error('internal detail'));
       if (tag === options.lateTag && !carried) {
         if (late) return Promise.reject(new Error('internal detail'));
@@ -172,6 +178,7 @@ function world(
   return {
     retention,
     clock,
+    advance: wait,
     operations: memory.operations,
     rows: memory.rows,
     scheduled: memory.scheduled,
@@ -444,15 +451,76 @@ describe('image retention runs (ADR 0030)', () => {
     );
     expect(w.events).toHaveLength(0);
     await w.operations.run(ORG, operation.id, () => at(61));
+    // The one audit gives what both attempts deleted.
     expect(w.rows.get(operation.id)?.result).toEqual({
-      deleted: ['9', 'latest'],
+      deleted: ['1', '10', '3', '9', 'latest'],
       kept: [],
-      absent: ['1', '10', '3'],
+      absent: [],
       failed: [],
     });
     expect(w.events.map((event) => event.payload)).toMatchObject([
-      { tags: '9,latest', count: 2, absent: '1,10,3' },
+      { tags: '1,10,3,9,latest', count: 5 },
     ]);
+  });
+
+  it('reaches the tags behind more timeouts than one claim holds, and audits every candidate once (#701)', async () => {
+    // Four timeouts of 10 minutes: no attempt of 29 minutes gets past them all.
+    const w = world({ slowTags: ['1', '10', '3', '9'] });
+    await w.retention.run(w.clock);
+    const operation = [...w.rows.values()].at(0);
+    if (!operation) throw new Error('no operation');
+    expect(operation.state).toBe('pending');
+    expect(w.deleted).not.toContain(`${ORG}/${APP}:latest`);
+    w.advance(5);
+    await expect(w.operations.run(ORG, operation.id, w.clock)).resolves.toMatchObject({
+      state: 'completed',
+    });
+    expect(w.deleted).toContain(`${ORG}/${APP}:latest`);
+    expect(w.rows.get(operation.id)?.result).toEqual({
+      deleted: ['latest'],
+      kept: [],
+      absent: [],
+      failed: ['1', '10', '3', '9'],
+    });
+    expect(w.events.map((event) => event.payload)).toMatchObject([
+      { tags: 'latest', count: 1, failed: '1,10,3,9' },
+    ]);
+  });
+
+  it('reads the releases again before it goes on with the candidates an attempt left (#701)', async () => {
+    const w = world({ slowTags: ['1', '10'], deletionMinutes: 5 });
+    await w.retention.run(w.clock);
+    const operation = [...w.rows.values()].at(0);
+    if (!operation) throw new Error('no operation');
+    expect(operation.state).toBe('pending');
+    // A rollback comes to need tag 3 between the two attempts.
+    w.rollBackTo3();
+    w.advance(5);
+    await expect(w.operations.run(ORG, operation.id, w.clock)).resolves.toMatchObject({
+      state: 'completed',
+    });
+    expect(w.rows.get(operation.id)?.result).toEqual({
+      deleted: ['9', 'latest'],
+      kept: ['3'],
+      absent: [],
+      failed: ['1', '10'],
+    });
+    expect(w.deleted).not.toContain(`${ORG}/${APP}:3`);
+  });
+
+  it('names the tags its attempts deleted when it ends unverified (#701)', async () => {
+    const w = world({ deletionMinutes: 10 });
+    await w.retention.run(w.clock);
+    const operation = [...w.rows.values()].at(0);
+    if (!operation) throw new Error('no operation');
+    w.registry(false);
+    const later = new Date(at(30).getTime() + UNVERIFIED_AFTER_MS);
+    await w.operations.run(ORG, operation.id, () => later);
+    expect(w.events).toHaveLength(1);
+    expect(w.events[0]).toMatchObject({
+      type: 'application.images_prune_unverified',
+      payload: { candidates: '1,10,3,9,latest', tags: '1,10,3', count: 3 },
+    });
   });
 
   it('stays pending while the registry cannot be read, then ends unverified after 7 days', async () => {

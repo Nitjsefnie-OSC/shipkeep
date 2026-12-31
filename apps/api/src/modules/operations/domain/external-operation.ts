@@ -54,6 +54,9 @@ export const CLAIM_MS = 30 * 60 * 1000;
  */
 export const CLAIM_MARGIN_MS = 60 * 1000;
 
+/** How often an attempt's progress is written at most, however often its handler reports it. */
+export const PROGRESS_EVERY_MS = 5 * 1000;
+
 /** How long an ended operation is kept; the audit log keeps the history. */
 export const KEPT_AFTER_END_MS = 30 * 24 * 3600 * 1000;
 
@@ -66,6 +69,8 @@ export interface ExternalOperation<Intent = unknown, Result = unknown> {
   readonly intent: Intent;
   readonly state: OperationState;
   readonly result: Result | null;
+  /** What its attempts reported so far, checked by the kind that reads it; null when nothing. */
+  readonly progress: unknown;
   readonly attempts: number;
   readonly createdAt: Date;
 }
@@ -101,7 +106,7 @@ export interface TagDeletionIntent {
 /**
  * What a tag deletion saw: each candidate deleted by this operation, kept because retention keeps
  * it now, absent when the attempt looked, or failed: its deletion was refused and the registry,
- * read again, still holds it. A tag an earlier attempt of the same operation deleted before a crash
+ * read again, still holds it. A tag an attempt deleted just before a crash, its progress not written,
  * reads as absent, and so does one whose deletion answered with an error but is gone: the operation
  * never claims a deletion it cannot prove, nor a failure that may not be one.
  */
@@ -110,6 +115,16 @@ export interface TagDeletionResult {
   readonly kept: readonly string[];
   readonly absent: readonly string[];
   readonly failed: readonly string[];
+}
+
+/**
+ * What the attempts of a tag deletion did so far (#701): the tags they deleted, and those whose
+ * deletion answered with an error, which the attempt that ends the operation looks up. A later
+ * attempt asks for neither again.
+ */
+export interface TagDeletionProgress {
+  readonly deleted: readonly string[];
+  readonly uncertain: readonly string[];
 }
 
 /** An application's repository in the installation registry: `<organization>/<application>`. */
@@ -140,6 +155,14 @@ export function tagDeletionResult(value: unknown): TagDeletionResult | undefined
   const { deleted, kept, absent, failed } = value as Record<string, unknown>;
   if (!tagList(deleted) || !tagList(kept) || !tagList(absent) || !tagList(failed)) return undefined;
   return { deleted, kept, absent, failed };
+}
+
+/** A stored tag deletion's progress; none when there is none, or not one this control plane writes. */
+export function tagDeletionProgress(value: unknown): TagDeletionProgress {
+  const { deleted, uncertain } = (value ?? {}) as Record<string, unknown>;
+  return tagList(deleted) && tagList(uncertain)
+    ? { deleted, uncertain }
+    : { deleted: [], uncertain: [] };
 }
 
 /** Whether an operation that still fails has waited long enough to end unverified. */

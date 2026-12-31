@@ -63,6 +63,7 @@ export class PrismaExternalOperationStore implements ExternalOperationStore {
       intent: row.intent,
       state: row.state as OperationState,
       result: row.result,
+      progress: row.progress,
       attempts: row.attempts,
       createdAt: row.createdAt,
     };
@@ -126,6 +127,18 @@ export class PrismaExternalOperationStore implements ExternalOperationStore {
       data: { state: 'applied', result: result as Prisma.InputJsonValue, updatedAt: now },
     });
     return updated.count === 1;
+  }
+
+  async saveProgress(
+    organizationId: string,
+    id: string,
+    progress: unknown,
+    claim: Date,
+  ): Promise<void> {
+    await this.database.client.externalOperation.updateMany({
+      where: { organizationId, id, state: 'pending', claimedUntil: claim },
+      data: { progress: progress as Prisma.InputJsonValue },
+    });
   }
 
   async release(organizationId: string, id: string, claim: Date): Promise<void> {

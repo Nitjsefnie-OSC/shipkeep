@@ -84,6 +84,7 @@ export function memoryOperations(
         intent: structuredClone(operation.intent),
         state: 'pending',
         result: null,
+        progress: null,
         attempts: 0,
         createdAt: operation.now,
         updatedAt: operation.now,
@@ -130,6 +131,12 @@ export function memoryOperations(
         return Promise.resolve(false);
       rows.set(id, { ...row, state: 'applied', result: structuredClone(result), updatedAt: now });
       return Promise.resolve(true);
+    },
+    saveProgress: (_organizationId, id, progress, claim) => {
+      const row = rows.get(id);
+      if (row?.state === 'pending' && row.claimedUntil?.getTime() === claim.getTime())
+        rows.set(id, { ...row, progress: structuredClone(progress) });
+      return Promise.resolve();
     },
     release: (_organizationId, id, claim) => {
       const row = rows.get(id);

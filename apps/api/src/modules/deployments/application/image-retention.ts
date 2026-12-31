@@ -3,11 +3,16 @@ import { createEvent, type DomainEvent, isTenantId, SYSTEM_ACTOR } from '@shipke
 
 import { REGISTRY_STORAGE, type RegistryStorage } from '../../registries/application/ports';
 import { ExternalOperations } from '../../operations/application/external-operations';
-import type { ClaimFence, OperationHandler } from '../../operations/application/ports';
+import type {
+  ClaimFence,
+  OperationHandler,
+  ReportProgress,
+} from '../../operations/application/ports';
 import {
   type ExternalOperation,
   tagDeletionIntent,
   type TagDeletionIntent,
+  tagDeletionProgress,
   tagDeletionResult,
   type TagDeletionResult,
 } from '../../operations/domain/external-operation';
@@ -181,14 +186,17 @@ export class ImageRetention
    * now: a tag a rollback or a deployment needs since the intent is kept. Each candidate is
    * reported deleted, kept, absent or failed. A deletion that answers with an error may still have
    * happened, so the registry is read again: a tag it still holds failed, one it no longer holds is
-   * absent. A tag deleted by an attempt that crashed reads as absent too. When the registry cannot
-   * be read, or the attempt's claim is about to lapse, this throws: the operation stays pending,
-   * and the attempt that takes it up finds the tags this one deleted absent. Each deletion goes
-   * to the registry under the claim's fence, checked again just before its request is sent.
+   * absent. When the registry cannot be read, or the attempt's claim is about to lapse, this throws:
+   * the operation stays pending, and the attempt that takes it up goes on after the deletions this
+   * one reported, made or failed (#701), so that tags that keep timing out never hold back those
+   * behind them. A tag deleted by an attempt that crashed before that was written reads as absent.
+   * Each deletion goes to the registry under the claim's fence, checked again just before its
+   * request is sent.
    */
   async apply(
     operation: ExternalOperation<RetentionIntent, TagDeletionResult>,
     fence: ClaimFence,
+    report: ReportProgress,
   ): Promise<TagDeletionResult> {
     const { repository, candidates } = operation.intent;
     const present = new Set(await this.registry.tags(repository, fence));
@@ -199,11 +207,14 @@ export class ImageRetention
         )
       : undefined;
     const keep = keptTags(application?.releases ?? [], repository);
-    const deleted: string[] = [];
+    const earlier = tagDeletionProgress(operation.progress);
+    const deleted = [...earlier.deleted];
+    const uncertain = [...earlier.uncertain];
+    const asked = new Set([...deleted, ...uncertain]);
     const kept: string[] = [];
     const absent: string[] = [];
-    const uncertain: string[] = [];
     for (const tag of candidates) {
+      if (asked.has(tag)) continue;
       if (keep.has(tag)) kept.push(tag);
       else if (!present.has(tag)) absent.push(tag);
       else {
@@ -218,6 +229,7 @@ export class ImageRetention
           if (!fence.inTime()) throw new Error('the claim on this operation is about to lapse');
           uncertain.push(tag);
         }
+        await report({ deleted, uncertain });
       }
     }
     const failed: string[] = [];
@@ -248,9 +260,11 @@ export class ImageRetention
     operation: ExternalOperation<RetentionIntent, TagDeletionResult>,
     now: Date,
   ): DomainEvent[] {
+    const { deleted } = tagDeletionProgress(operation.progress);
     return [
       this.event('application.images_prune_unverified', operation, now, {
         candidates: operation.intent.candidates.join(','),
+        ...(deleted.length ? { tags: deleted.join(','), count: deleted.length } : {}),
       }),
     ];
   }

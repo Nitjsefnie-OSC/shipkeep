@@ -322,6 +322,16 @@ describe('external operations with PostgreSQL', () => {
     const lapsed = new Date(claim.getTime() + 1);
     const taken = new Date(lapsed.getTime() + 60_000);
     expect(await tenant(org, () => store().claim(org, id, lapsed, taken))).toBe(true);
+    // Nor what it did so far (#701): only the attempt that holds the claim writes that.
+    const progress = async () => (await tenant(org, () => store().find(org, id)))?.progress;
+    await tenant(org, () =>
+      store().saveProgress(org, id, { deleted: ['1'], uncertain: [] }, claim),
+    );
+    expect(await progress()).toBeNull();
+    await tenant(org, () =>
+      store().saveProgress(org, id, { deleted: [], uncertain: ['2'] }, taken),
+    );
+    expect(await progress()).toEqual({ deleted: [], uncertain: ['2'] });
     // A lost attempt cannot let go of the claim another holds now (#600).
     await tenant(org, () => store().release(org, id, claim));
     expect(await tenant(org, () => store().claim(org, id, lapsed, claim))).toBe(false);

@@ -49,6 +49,11 @@ export interface ExternalOperationStore {
     claim: Date,
   ): Promise<boolean>;
   /**
+   * Keeps what a pending operation's attempts did so far, by the attempt holding the claim `claim`;
+   * nothing otherwise. The row does not count as touched: the sweep still waits from the claim.
+   */
+  saveProgress(organizationId: string, id: string, progress: unknown, claim: Date): Promise<void>;
+  /**
    * Lets go of a claim the attempt holding it no longer needs: the next attempt takes the
    * operation up at once. Nothing when the row is no longer pending, or another attempt claimed it.
    */
@@ -108,6 +113,13 @@ export interface ClaimFence {
 }
 
 /**
+ * Takes what an operation's attempts did so far, whole, as JSON: the next attempt reads it as the
+ * operation's `progress`, should this one not finish. Reported often, it is written every few
+ * seconds and when the attempt fails, so what a crash can lose is the last seconds. Never throws.
+ */
+export type ReportProgress = (progress: unknown) => Promise<void>;
+
+/**
  * Thrown by a handler's `apply` when its change is known not to have happened and cannot: the
  * operation ends abandoned, audited by the handler's `abandoned`, and the attempt throws `refusal`,
  * which a request answers with (ADR 0036).
@@ -161,9 +173,14 @@ export interface OperationHandler<Intent = unknown, Result = unknown> {
    * Makes the change, idempotent by construction: a second attempt finds what the first did. It
    * throws when it cannot tell yet; never when the outcome is known. It starts no change outside
    * past its fence, and throws then: the attempt's claim is about to lapse, and another attempt
-   * may take over and find what this one did.
+   * may take over and find what this one did. A change of many parts may `report` what it did so
+   * far, for the attempt that takes over to go on from.
    */
-  apply(operation: ExternalOperation<Intent, Result>, fence: ClaimFence): Promise<Result>;
+  apply(
+    operation: ExternalOperation<Intent, Result>,
+    fence: ClaimFence,
+    report: ReportProgress,
+  ): Promise<Result>;
   /** The events that audit the operation once its result is recorded. */
   completed(operation: ExternalOperation<Intent, Result>, result: Result, now: Date): DomainEvent[];
   /** The events that audit an operation whose outcome stayed unknowable. */
